@@ -259,7 +259,7 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
         setError((!isMasked && outcome.message) || agentError());
         return;
       }
-      if (outcome.task?.id && outcome.task.id !== task.id) {
+      if (outcome.kind !== "empty" && outcome.task?.id && outcome.task.id !== task.id) {
         // Not an answer for this task: it stays as it was, and so does the dialog.
         setError(failed());
         return;
