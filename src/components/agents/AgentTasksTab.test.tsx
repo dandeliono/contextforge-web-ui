@@ -424,7 +424,7 @@ describe("AgentTasksTab reply", () => {
     const dialog = await openReply();
 
     expect(within(dialog).getByText("Sign in to GitHub")).toBeInTheDocument();
-    const field = within(dialog).getByLabelText(/Your answer \(hidden\)/);
+    const field = within(dialog).getByLabelText(/^Credential/);
     expect(field).toHaveAttribute("type", "password");
     expect(within(dialog).queryByText(/agent receives the value/)).not.toBeInTheDocument();
   });
@@ -508,7 +508,7 @@ describe("AgentTasksTab reply", () => {
     );
     renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
     const dialog = await openReply();
-    await userEvent.type(within(dialog).getByLabelText(/Your answer/), secret);
+    await userEvent.type(within(dialog).getByLabelText(/^Credential/), secret);
     await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
     await within(dialog).findByRole("alert");
 
@@ -607,9 +607,147 @@ describe("AgentTasksTab reply", () => {
     await userEvent.type(within(dialog).getByRole("textbox"), "x");
     await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
 
+    // Not an answer for this task: the dialog stays on its question and the row is as it was.
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "The answer could not be sent.",
+    );
+    expect(within(dialog).getByText("Which repo?")).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByText("Which repo?")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Reply/ })).toBeInTheDocument();
+  });
+
+  describe("a task that asks more than once", () => {
+    const asks = (state: string, text: string) =>
+      HttpResponse.json({
+        result: {
+          kind: "task",
+          id: "t1",
+          status: { state, message: { role: "agent", parts: [{ text }] } },
+        },
+      });
+
+    it("keeps the dialog open, shows the next question below, and masks by the new state", async () => {
+      const replies = [
+        asks("auth-required", "Sign in to GitHub"),
+        asks("input-required", "Name this token?"),
+        HttpResponse.json({ result: { kind: "task", id: "t1", status: { state: "completed" } } }),
+      ];
+      const sent: unknown[] = [];
+      server.use(
+        serveTasks([waiting("t1", "input-required", "Which repo?")]),
+        http.post(MESSAGES_URL("t1"), async ({ request }) => {
+          sent.push(await request.json());
+          return replies[sent.length - 1];
+        }),
+      );
+      renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+      const dialog = await openReply();
+
+      // Turn 1: a plain answer, and the agent now wants a credential.
+      await userEvent.type(within(dialog).getByRole("textbox"), "my-repo");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+      const maskedField = await within(dialog).findByLabelText(/^Credential/);
+      expect(maskedField).toHaveAttribute("type", "password");
+      expect(maskedField).toHaveValue("");
+      expect(maskedField).toHaveFocus();
+      expect(within(dialog).getByText("Which repo?")).toBeInTheDocument();
+      expect(within(dialog).getByText("Sign in to GitHub")).toBeInTheDocument();
+      expect(within(dialog).getByText("Answer sent")).toBeInTheDocument();
+      expect(toast.success).not.toHaveBeenCalled();
+
+      // Turn 2: the credential, and the agent asks for a name in plain text.
+      await userEvent.type(maskedField, "FAKE-TOKEN-0000"); // pragma: allowlist secret
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+      const field = await within(dialog).findByRole("textbox");
+      expect(field.tagName).toBe("TEXTAREA");
+      expect(field).toHaveValue("");
+      expect(field).toHaveFocus();
+      expect(within(dialog).getByText("Credential pasted")).toBeInTheDocument();
+      expect(within(dialog).getByText("Name this token?")).toBeInTheDocument();
+      expect(toast.success).not.toHaveBeenCalled();
+
+      // Turn 3: a terminal state closes the dialog, and only now is the toast shown.
+      await userEvent.type(field, "ci");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([{ text: "my-repo" }, { text: "FAKE-TOKEN-0000" }, { text: "ci" }]);
+    });
+
+    it("updates the row on every turn and announces the questions politely", async () => {
+      server.use(
+        serveTasks([waiting("t1", "input-required", "Which repo?")]),
+        http.post(MESSAGES_URL("t1"), () => asks("input-required", "Which branch?")),
+      );
+      renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+      const dialog = await openReply();
+      await userEvent.type(within(dialog).getByRole("textbox"), "my-repo");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+
+      const next = await within(dialog).findByText("Which branch?");
+      expect(next.closest("[aria-live]")).toHaveAttribute("aria-live", "polite");
+      // The row behind the dialog carries the latest question.
+      expect(screen.getAllByText("Which branch?").length).toBeGreaterThan(1);
+    });
+
+    it("scrolls the questions down to the newest one", async () => {
+      // jsdom has no layout, so give every element a height to scroll to.
+      const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(480);
+      try {
+        server.use(
+          serveTasks([waiting("t1", "input-required", "Which repo?")]),
+          http.post(MESSAGES_URL("t1"), () => asks("input-required", "Which branch?")),
+        );
+        renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+        const dialog = await openReply();
+        await userEvent.type(within(dialog).getByRole("textbox"), "my-repo");
+        await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+
+        const list = (await within(dialog).findByText("Which branch?")).closest("[aria-live]");
+        await waitFor(() => expect(list).toHaveProperty("scrollTop", 480));
+      } finally {
+        height.mockRestore();
+      }
+    });
+
+    it("clears the error of the previous turn", async () => {
+      let calls = 0;
+      server.use(
+        serveTasks([waiting("t1", "input-required", "Which repo?")]),
+        http.post(MESSAGES_URL("t1"), () => {
+          calls += 1;
+          return calls === 1
+            ? HttpResponse.json({ detail: "boom" }, { status: 500 })
+            : asks("input-required", "Which branch?");
+        }),
+      );
+      renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+      const dialog = await openReply();
+      await userEvent.type(within(dialog).getByRole("textbox"), "a");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+      expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+
+      await within(dialog).findByText("Which branch?");
+      expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("does not show a question that repeats the credential just sent", async () => {
+      const secret = "FAKE-TOKEN-not-a-real-secret-0000"; // pragma: allowlist secret
+      server.use(
+        serveTasks([waiting("t1", "auth-required", "Sign in to GitHub")]),
+        http.post(MESSAGES_URL("t1"), () => asks("input-required", `Got '${secret}'. Name it?`)),
+      );
+      renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+      const dialog = await openReply();
+      await userEvent.type(within(dialog).getByLabelText(/^Credential/), secret);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+
+      await within(dialog).findByText("Credential pasted");
+      expect(screen.queryByText(new RegExp(secret))).not.toBeInTheDocument();
+    });
   });
 
   it("treats a rejected reply as a failure: the row follows it and the dialog shows the explanation", async () => {
@@ -651,11 +789,11 @@ describe("AgentTasksTab reply", () => {
     renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
     const dialog = await openReply();
 
-    const field = within(dialog).getByLabelText(/Your answer/);
+    const field = within(dialog).getByLabelText(/^Credential/);
     expect(field).toHaveAttribute("type", "password");
     expect(field).toBeRequired();
     const label = dialog.querySelector(`label[for="${field.id}"]`);
-    expect(label).toHaveTextContent("Your answer (hidden)");
+    expect(label).toHaveTextContent("Credential");
     expect(label).toHaveTextContent("*");
   });
 
@@ -673,6 +811,38 @@ describe("AgentTasksTab reply", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("nope");
     expect(field).toHaveFocus();
     expect(field).not.toBeDisabled();
+  });
+
+  it("lets the user read the credential with the eye button, and hides it again on the next question", async () => {
+    server.use(
+      serveTasks([waiting("t1", "auth-required", "Sign in to GitHub")]),
+      http.post(MESSAGES_URL("t1"), () =>
+        HttpResponse.json({
+          result: {
+            kind: "task",
+            id: "t1",
+            status: {
+              state: "auth-required",
+              message: { role: "agent", parts: [{ text: "Sign in to GitLab" }] },
+            },
+          },
+        }),
+      ),
+    );
+    renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
+    const dialog = await openReply();
+    const field = within(dialog).getByLabelText(/^Credential/);
+    await userEvent.type(field, "FAKE-TOKEN-0000"); // pragma: allowlist secret
+    await userEvent.click(within(dialog).getByRole("button", { name: "Show credential" }));
+    expect(field).toHaveAttribute("type", "text");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hide credential" }));
+    expect(field).toHaveAttribute("type", "password");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Show credential" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
+    await within(dialog).findByText("Sign in to GitLab");
+    expect(within(dialog).getByLabelText(/^Credential/)).toHaveAttribute("type", "password");
+    expect(within(dialog).getByRole("button", { name: "Show credential" })).toBeInTheDocument();
   });
 
   it("keeps a refused credential's explanation out of the dialog", async () => {
@@ -694,7 +864,7 @@ describe("AgentTasksTab reply", () => {
     );
     renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
     const dialog = await openReply();
-    await userEvent.type(within(dialog).getByLabelText(/Your answer/), secret);
+    await userEvent.type(within(dialog).getByLabelText(/^Credential/), secret);
     await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
 
     // The agent did get the answer, so the copy must not read as a failed send.
@@ -724,7 +894,7 @@ describe("AgentTasksTab reply", () => {
     );
     renderWithProviders(<AgentTasksTab agentId="agent-1" canCancel canReply />);
     const dialog = await openReply();
-    await userEvent.type(within(dialog).getByLabelText(/Your answer/), secret);
+    await userEvent.type(within(dialog).getByLabelText(/^Credential/), secret);
     await userEvent.click(within(dialog).getByRole("button", { name: "Send answer" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());

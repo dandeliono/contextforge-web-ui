@@ -2,14 +2,21 @@
  * AgentTaskReplyDialog — answers an A2A task that waits for input or authorization.
  *
  * The dialog is the agent's question and one answer field: the agent's icon and its
- * message above, the field below with its send button inside it. The state and the task id
- * are read out to a screen reader only. On an auth-required task the field is masked, because
- * the answer is a credential, and a visible required label names the field. The answer lives only
- * in this component's state: it is never logged, stored or put in a toast.
+ * message above, the field below. The send button is inside a text answer's field, and beside a
+ * credential's, which has an eye button to read what was pasted (hidden again for each question).
+ * The state and the task id are read out to a screen reader only. On an auth-required task the
+ * field is masked, because the answer is a credential, and a visible required label names the
+ * field. The answer lives only in this component's state: it is never logged, stored or put in
+ * a toast.
  *
  * While a send is in flight the controls stay focusable: the fields are read-only and the send
  * button is aria-disabled, so focus is not thrown to the page when the request starts.
  *
+ * - Sent, and the agent asks for more (input or authorization) on the same task: the row takes the
+ *   new state, the dialog stays open and shows the new question below the earlier ones, with the
+ *   field empty, masked or not by the state the reply names, and focus back on it. The success
+ *   toast waits until the dialog closes.
+ * - Sent, and the reply is about another task: nothing changes and the dialog stays on its question.
  * - Sent: the row takes the state the agent's reply names, and the dialog closes.
  * - Sent, but the reply names a failed, rejected or cancelled task: the row takes that state and
  *   the dialog stays open with the agent's explanation as the error, with no success toast. The
@@ -23,7 +30,7 @@
  * task again for the row.
  */
 
-import { ArrowUpIcon } from "lucide-react";
+import { ArrowUpIcon, EyeIcon, EyeOffIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useIntl } from "react-intl";
 import { toast } from "sonner";
@@ -54,6 +61,12 @@ import {
   taskAfterReply,
 } from "./agentTaskStatus";
 import { interpretTestResult } from "./agentTestOutcome";
+
+/** A question the agent asked, and whether the answer to it is a credential. */
+interface Turn {
+  question: string;
+  masked: boolean;
+}
 
 /** The gateway refuses a longer message. */
 const MAX_ANSWER_LENGTH = 65536;
@@ -133,14 +146,23 @@ interface ReplyFormProps {
 function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
   const intl = useIntl();
   const [answer, setAnswer] = useState("");
+  // Whether the credential is readable on screen. It is hidden again for each question.
+  const [revealed, setRevealed] = useState(false);
+  // The questions already answered, and the one the field answers now.
+  const [history, setHistory] = useState<Turn[]>([]);
+  const [current, setCurrent] = useState<Turn>(() => ({
+    question: agentTaskMessage(task),
+    masked: isAuthRequiredTask(task),
+  }));
+  const questionsRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   // The send in flight, so closing the dialog can abandon it.
   const sending = useRef<ReturnType<typeof deadline> | null>(null);
   const fieldId = useId();
 
-  const isSecret = isAuthRequiredTask(task);
-  const message = agentTaskMessage(task);
+  const isMasked = current.masked;
   const stateLabel = (state: string) =>
     intl.formatMessage({ id: `agents.details.tasks.state.${state}` });
   // The answer never reached the agent.
@@ -176,6 +198,17 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
     },
     [],
   );
+
+  // Each new question scrolls into view, so the latest one is never below the fold.
+  useEffect(() => {
+    const list = questionsRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [history.length]);
+
+  // Each new question puts the cursor back in the field.
+  useEffect(() => {
+    if (history.length > 0 && !isSending) fieldRef.current?.focus();
+  }, [history.length, isSending]);
 
   // The task finished before the answer arrived: show where it stands now.
   const handleFinished = async () => {
@@ -223,10 +256,25 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
       if (outcome.kind === "failure") {
         // A task the reply names failed or was refused: the row shows where it ended up.
         if (outcome.task) onTaskChange(taskAfterReply(task, reply));
-        setError((!isSecret && outcome.message) || agentError());
+        setError((!isMasked && outcome.message) || agentError());
+        return;
+      }
+      if (outcome.task?.id && outcome.task.id !== task.id) {
+        // Not an answer for this task: it stays as it was, and so does the dialog.
+        setError(failed());
         return;
       }
       onTaskChange(taskAfterReply(task, reply));
+      if (outcome.kind === "waiting") {
+        // The agent needs more. After a credential, a question that repeats it is not shown.
+        const echoed = isMasked && !!outcome.text?.includes(answer.trim());
+        const asked = outcome.text && !echoed ? outcome.text : "";
+        setHistory((turns) => [...turns, current]);
+        setCurrent({ question: asked, masked: outcome.waitingFor === "auth" });
+        setAnswer("");
+        setRevealed(false);
+        return;
+      }
       toast.success(intl.formatMessage({ id: "agents.details.tasks.reply.success" }));
       onClose();
     } catch (err) {
@@ -248,9 +296,13 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
   };
 
   const fieldLabel = intl.formatMessage({
-    id: isSecret ? "agents.details.tasks.reply.answerSecret" : "agents.details.tasks.reply.answer",
+    id: isMasked ? "agents.details.tasks.reply.answerSecret" : "agents.details.tasks.reply.answer",
   });
-  const placeholder = intl.formatMessage({ id: "agents.details.tasks.reply.placeholder" });
+  const placeholder = intl.formatMessage({
+    id: isMasked
+      ? "agents.details.tasks.reply.placeholderSecret"
+      : "agents.details.tasks.reply.placeholder",
+  });
   const sendLabel = intl.formatMessage({
     id: isSending ? "agents.details.tasks.reply.sending" : "agents.details.tasks.reply.send",
   });
@@ -269,24 +321,44 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
         <DialogTitle>{intl.formatMessage({ id: "agents.details.tasks.reply.title" })}</DialogTitle>
         <DialogDescription className="sr-only">
           {intl.formatMessage({ id: "agents.details.tasks.reply.stateLabel" })}:{" "}
-          <span>{stateLabel(task.status.state)}</span>,{" "}
+          <span>{stateLabel(isMasked ? "auth-required" : "input-required")}</span>,{" "}
           {intl.formatMessage({ id: "agents.details.tasks.taskId" }, { id: task.id })}
         </DialogDescription>
       </DialogHeader>
 
-      <div className="flex items-start gap-2">
-        <div className="flex size-5 shrink-0 items-center justify-center rounded bg-agent-icon-bg">
-          <AgentIcon className="size-3.5 text-black" aria-hidden="true" />
-        </div>
-        <p className="text-sm whitespace-pre-wrap text-foreground">
-          <span className="sr-only">
-            {intl.formatMessage({ id: "agents.details.tasks.reply.agentMessage" })}:{" "}
-          </span>
-          {message || intl.formatMessage({ id: "agents.details.tasks.noMessage" })}
-        </p>
+      {/* The questions, oldest first. The live region announces each one as it is added. */}
+      <div
+        ref={questionsRef}
+        aria-live="polite"
+        className="scrollbar-thin flex max-h-[40vh] flex-col gap-3 overflow-y-auto"
+      >
+        {[...history, current].map((turn, index) => (
+          <div key={index} className="flex flex-col gap-2">
+            <div className="flex items-start gap-2">
+              <div className="flex size-5 shrink-0 items-center justify-center rounded bg-agent-icon-bg">
+                <AgentIcon className="size-3.5 text-black" aria-hidden="true" />
+              </div>
+              <p className="text-sm whitespace-pre-wrap text-foreground">
+                <span className="sr-only">
+                  {intl.formatMessage({ id: "agents.details.tasks.reply.agentMessage" })}:{" "}
+                </span>
+                {turn.question || intl.formatMessage({ id: "agents.details.tasks.noMessage" })}
+              </p>
+            </div>
+            {index < history.length && (
+              <span className="ml-7 w-fit rounded-sm bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {intl.formatMessage({
+                  id: turn.masked
+                    ? "agents.details.tasks.reply.credentialSent"
+                    : "agents.details.tasks.reply.answerSent",
+                })}
+              </span>
+            )}
+          </div>
+        ))}
       </div>
 
-      {isSecret && (
+      {isMasked && (
         <Label htmlFor={fieldId}>
           {fieldLabel}
           <span aria-hidden="true" className="text-destructive">
@@ -297,23 +369,42 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
         </Label>
       )}
 
-      <div className="relative">
-        {isSecret ? (
-          <Input
-            id={fieldId}
-            type="password"
-            required
-            value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
-            maxLength={MAX_ANSWER_LENGTH}
-            autoComplete="new-password"
-            spellCheck={false}
-            readOnly={isSending}
-            placeholder={placeholder}
-            className="pr-11 focus-visible:ring-1 focus-visible:ring-ring"
-          />
+      <div className={cn(isMasked ? "flex items-center gap-4" : "relative")}>
+        {isMasked ? (
+          <div className="relative flex-1">
+            <Input
+              ref={fieldRef}
+              id={fieldId}
+              type={revealed ? "text" : "password"}
+              required
+              value={answer}
+              onChange={(e) => setAnswer(e.target.value)}
+              maxLength={MAX_ANSWER_LENGTH}
+              autoComplete="new-password"
+              spellCheck={false}
+              readOnly={isSending}
+              placeholder={placeholder}
+              className="pr-10 focus-visible:ring-1 focus-visible:ring-ring"
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setRevealed((value) => !value)}
+              aria-pressed={revealed}
+              aria-label={intl.formatMessage({
+                id: revealed
+                  ? "agents.details.tasks.reply.hideSecret"
+                  : "agents.details.tasks.reply.showSecret",
+              })}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground"
+            >
+              {revealed ? <EyeOffIcon aria-hidden /> : <EyeIcon aria-hidden />}
+            </Button>
+          </div>
         ) : (
           <Textarea
+            ref={fieldRef}
             value={answer}
             onChange={(e) => setAnswer(e.target.value)}
             onKeyDown={sendOnEnter}
@@ -333,10 +424,7 @@ function ReplyForm({ agentId, task, onClose, onTaskChange }: ReplyFormProps) {
           }}
           aria-busy={isSending}
           aria-label={sendLabel}
-          className={cn(
-            "absolute right-2 rounded-md",
-            isSecret ? "top-1/2 -translate-y-1/2" : "bottom-2",
-          )}
+          className={cn("rounded-md", !isMasked && "absolute right-2 bottom-2")}
         >
           {isSending ? <Loading variant="inline" /> : <ArrowUpIcon aria-hidden />}
         </Button>
