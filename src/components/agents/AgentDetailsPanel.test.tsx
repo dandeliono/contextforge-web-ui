@@ -206,6 +206,55 @@ describe("AgentDetailsPanel", () => {
     expect(screen.getByText("text, application/json")).toBeInTheDocument();
   });
 
+  it("shows each skill's description and opens its tags and example prompts", async () => {
+    useGateway();
+    server.use(
+      http.get("/api/v1/a2a/agent-1/card", () =>
+        HttpResponse.json({
+          ...CARD,
+          skills: [
+            {
+              name: "Vendor-fit routing",
+              description: "Match each brief with a partner.",
+              tags: ["design", "marketing"],
+              examples: ["Draft a social media content calendar."],
+            },
+            { name: "Tender support" },
+          ],
+        }),
+      ),
+    );
+    renderPanel();
+
+    expect(await screen.findByText("Match each brief with a partner.")).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "View details of skill Vendor-fit routing" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Vendor-fit routing")).toBeInTheDocument();
+    expect(within(dialog).getByText("design")).toBeInTheDocument();
+    expect(within(dialog).getByText("marketing")).toBeInTheDocument();
+    expect(within(dialog).getByText("Draft a social media content calendar.")).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("leaves out the tags and examples a skill does not have", async () => {
+    useGateway();
+    renderPanel();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "View details of skill Tender support" }),
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("This skill has no description.")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Tags")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Example prompts")).not.toBeInTheDocument();
+  });
+
   it("still renders when the card cannot be read", async () => {
     useGateway();
     server.use(

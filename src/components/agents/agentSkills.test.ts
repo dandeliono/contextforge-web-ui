@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildSkill,
   deriveSkillId,
+  getAgentSkillDetails,
   getAgentSkillNames,
   validateSkillDraft,
   toFullSkill,
@@ -11,6 +12,33 @@ import {
 
 /** API data is not checked at runtime, so tests feed it values the types forbid. */
 const untyped = (value: unknown) => value as AgentSkillSource;
+
+describe("getAgentSkillDetails", () => {
+  it("reads description, tags and example prompts, trimmed", () => {
+    expect(
+      getAgentSkillDetails({
+        skills: [
+          {
+            id: "a",
+            name: " Echo ",
+            description: " Repeats ",
+            tags: ["x", " y ", 3, ""],
+            examples: ["Say hi", 4],
+          } as never,
+        ],
+      }),
+    ).toEqual([{ name: "Echo", description: "Repeats", tags: ["x", "y"], examples: ["Say hi"] }]);
+  });
+
+  it("gives plain strings and partial entries empty details", () => {
+    expect(
+      getAgentSkillDetails({ capabilities: { skills: ["Echo", { id: "b" }, 7, ""] } }),
+    ).toEqual([
+      { name: "Echo", description: "", tags: [], examples: [] },
+      { name: "b", description: "", tags: [], examples: [] },
+    ]);
+  });
+});
 
 describe("getAgentSkillNames", () => {
   it("reads names from the top-level skills list", () => {

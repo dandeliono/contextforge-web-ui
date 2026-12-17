@@ -315,5 +315,9 @@
   "agents.details.tasks.cancel.keep": "Cerrar",
   "agents.details.tasks.cancel.success": "Tarea marcada como cancelada. El agente continúa su trabajo.",
   "agents.details.tasks.cancel.unchanged": "La tarea no se canceló: ya está {state}.",
-  "agents.details.tasks.cancel.error": "No se pudo cancelar la tarea."
+  "agents.details.tasks.cancel.error": "No se pudo cancelar la tarea.",
+  "agents.skills.details.view": "Ver detalles de la habilidad {name}",
+  "agents.skills.details.tags": "Etiquetas",
+  "agents.skills.details.examples": "Ejemplos de prompts",
+  "agents.skills.details.noDescription": "Esta habilidad no tiene descripción."
 }

@@ -315,5 +315,9 @@
   "agents.details.tasks.cancel.keep": "Close",
   "agents.details.tasks.cancel.success": "Task marked as canceled. The agent continues its work.",
   "agents.details.tasks.cancel.unchanged": "The task was not canceled: it is already {state}.",
-  "agents.details.tasks.cancel.error": "The task could not be canceled."
+  "agents.details.tasks.cancel.error": "The task could not be canceled.",
+  "agents.skills.details.view": "View details of skill {name}",
+  "agents.skills.details.tags": "Tags",
+  "agents.skills.details.examples": "Example prompts",
+  "agents.skills.details.noDescription": "This skill has no description."
 }

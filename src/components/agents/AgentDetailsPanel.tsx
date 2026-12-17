@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import { useIntl } from "react-intl";
-import { Activity, EllipsisVertical, PanelRightClose, Plus } from "lucide-react";
+import { Activity, EllipsisVertical, FileText, PanelRightClose, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/auth/useAuth";
 import { agentsApi } from "@/api/agents";
@@ -39,9 +39,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ConfirmDialog } from "@/components/servers/ConfirmDialog";
 import { AddSkillDialog } from "./AddSkillDialog";
+import { SkillDetailsDialog } from "./SkillDetailsDialog";
 import { AgentTasksTab } from "./AgentTasksTab";
 import {
-  getAgentSkillNames,
+  getAgentSkillDetails,
+  type AgentSkillDetail,
   type AgentSkill,
   type AgentSkillEntry,
   type AgentSkillSource,
@@ -96,7 +98,7 @@ const FADE_IN_CLASS = "animate-in fade-in duration-200 motion-reduce:animate-non
 // The shared focus ring keeps showing where keyboard focus is. Without its offset there is no
 // white gap between the ring and the pill.
 const SEGMENTED_TRIGGER_CLASS =
-  "min-w-[7rem] flex-1 rounded-sm px-3 py-1.5 font-medium focus-visible:ring-offset-0 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm";
+  "flex-none rounded-sm px-[18px] py-1.5 font-medium focus-visible:ring-offset-0 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm";
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -299,6 +301,7 @@ export function AgentDetailsPanel({
     open && teamId && canReadPlugins ? `/v1/a2a-agents/plugin-bindings/${teamId}` : null,
   );
   const [isAddingSkill, setIsAddingSkill] = useState(false);
+  const [viewedSkill, setViewedSkill] = useState<AgentSkillDetail | null>(null);
   // Once the dialog has closed (it hands focus back to its trigger) and the Definition tab
   // has rendered, move focus to the Skills heading.
   useEffect(() => {
@@ -408,8 +411,8 @@ export function AgentDetailsPanel({
   // The card is only served for enabled agents, so a disabled one falls back to what the agent lists.
   // A card stored at registration is the agent's own word. Without one, the card is built from the
   // skills the agent lists and was read once, so the list, which an add updates, goes first.
-  const cardSkills = getAgentSkillNames({ skills: card?.skills });
-  const listedSkills = current ? getAgentSkillNames(current) : [];
+  const cardSkills = getAgentSkillDetails({ skills: card?.skills });
+  const listedSkills = current ? getAgentSkillDetails(current) : [];
   const skills = storedCard
     ? cardSkills.length > 0
       ? cardSkills
@@ -615,7 +618,7 @@ export function AgentDetailsPanel({
                   </div>
                 )}
                 {showTabs && (
-                  <TabsList className="mb-8 inline-flex h-auto min-h-10 max-w-full flex-wrap items-center gap-0 rounded-md bg-muted p-1">
+                  <TabsList className="mb-8 inline-flex h-auto min-h-10 w-fit max-w-full flex-wrap items-center gap-0 rounded-md bg-muted p-1">
                     {showTryIt && (
                       <TabsTrigger value="tryIt" className={SEGMENTED_TRIGGER_CLASS}>
                         {intl.formatMessage({ id: "agents.details.tab.tryIt" })}
@@ -686,9 +689,34 @@ export function AgentDetailsPanel({
                       >
                         {skills.length > 0 ? (
                           <ul className="col-span-full space-y-2">
-                            {skills.map((name, index) => (
+                            {skills.map((skill, index) => (
                               // Index in the key too: skill names aren't guaranteed unique on one agent.
-                              <li key={`${name}-${index}`}>{name}</li>
+                              <li
+                                key={`${skill.name}-${index}`}
+                                className="flex items-center gap-4"
+                              >
+                                <span className="w-[300px] max-w-[45%] shrink-0 break-words">
+                                  {skill.name}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                                  {skill.description}
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={intl.formatMessage(
+                                    { id: "agents.skills.details.view" },
+                                    { name: skill.name },
+                                  )}
+                                  onClick={() => setViewedSkill(skill)}
+                                >
+                                  <FileText
+                                    className="size-4 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                </Button>
+                              </li>
                             ))}
                           </ul>
                         ) : (
@@ -939,6 +967,11 @@ export function AgentDetailsPanel({
           </div>
         )}
       </aside>
+
+      <SkillDetailsDialog
+        skill={viewedSkill}
+        onOpenChange={(open) => !open && setViewedSkill(null)}
+      />
 
       {canAddSkill && (
         <AddSkillDialog

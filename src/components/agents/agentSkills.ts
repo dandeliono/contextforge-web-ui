@@ -9,8 +9,42 @@ export interface AgentSkillSource {
   capabilities?: A2AAgentReadCapabilities | null;
 }
 
+/** A skill as the drawer shows it: the name, plus what the details dialog lists. */
+export interface AgentSkillDetail {
+  name: string;
+  description: string;
+  tags: string[];
+  examples: string[];
+}
+
+const textList = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : [];
+
+function toSkillDetail(entry: unknown): AgentSkillDetail | null {
+  if (typeof entry === "string") {
+    const name = entry.trim();
+    return name ? { name, description: "", tags: [], examples: [] } : null;
+  }
+  if (!entry || typeof entry !== "object") return null;
+  const raw = entry as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const name = text(raw.name) || text(raw.id);
+  if (!name) return null;
+  return {
+    name,
+    description: text(raw.description),
+    tags: textList(raw.tags),
+    examples: textList(raw.examples),
+  };
+}
+
 /**
- * The skills an agent advertises, as display names.
+ * The skills an agent advertises, with the description, tags and example prompts each one has.
  *
  * The API exposes them as a top-level `skills` list (IBM/mcp-context-forge#7433)
  * and, for agents stored before that field existed, inside
@@ -18,23 +52,16 @@ export interface AgentSkillSource {
  * list wins when it has entries; an empty one falls back to the nested list.
  * Anything unreadable, and blank names, are dropped.
  */
-export function getAgentSkillNames(agent: AgentSkillSource): string[] {
+export function getAgentSkillDetails(agent: AgentSkillSource): AgentSkillDetail[] {
   const nested = agent.capabilities?.skills;
   const source = agent.skills?.length ? agent.skills : nested;
   if (!Array.isArray(source)) return [];
+  return source.flatMap((entry: unknown) => toSkillDetail(entry) ?? []);
+}
 
-  return source
-    .map((entry: unknown): string => {
-      if (typeof entry === "string") return entry;
-      if (entry && typeof entry === "object") {
-        const { name, id } = entry as { name?: unknown; id?: unknown };
-        if (typeof name === "string") return name;
-        if (typeof id === "string") return id;
-      }
-      return "";
-    })
-    .map((name) => name.trim())
-    .filter(Boolean);
+/** The skills an agent advertises, as display names. */
+export function getAgentSkillNames(agent: AgentSkillSource): string[] {
+  return getAgentSkillDetails(agent).map((skill) => skill.name);
 }
 
 /** A skill as the API stores it (`A2AAgentSkill`); `examples` is an extra field the API keeps. */
